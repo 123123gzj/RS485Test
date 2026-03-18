@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RS485 串口通信工具 (2400 波特率)</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 800px; margin: 20px auto; padding: 20px; background-color: #f5f5f5; }
+        .container { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        h1 { color: #333; text-align: center; }
+        .status-bar { padding: 10px; margin-bottom: 15px; border-radius: 4px; background-color: #e9ecef; color: #666; font-weight: bold; display: flex; justify-content: space-between; align-items: center; }
+        .status-connected { background-color: #d4edda; color: #155724; }
+        .status-disconnected { background-color: #f8d7da; color: #721c24; }
+        
+        .control-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 20px; }
+        button { padding: 10px 15px; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; transition: background 0.2s; }
+        button.primary { background-color: #007bff; color: white; }
+        button.primary:hover { background-color: #0056b3; }
+        button.danger { background-color: #dc3545; color: white; }
+        button.danger:hover { background-color: #a71d2a; }
+        button:disabled { background-color: #ccc; cursor: not-allowed; }
+
+        .log-window { height: 300px; border: 1px solid #ddd; background: #1e1e1e; color: #00ff00; padding: 10px; overflow-y: scroll; font-family: 'Consolas', monospace; font-size: 13px; border-radius: 4px; margin-bottom: 15px; white-space: pre-wrap; }
+        
+        .input-area { display: flex; gap: 10px; }
+        input[type="text"] { flex: 1; padding: 10px; border: 1px solid #ddd; border-radius: 4px; }
+        
+        .settings { margin-bottom: 15px; padding: 10px; background: #f8f9fa; border-radius: 4px; border: 1px solid #eee; }
+        label { font-weight: bold; font-size: 12px; color: #555; }
+        select { padding: 5px; border-radius: 4px; border: 1px solid #ddd; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>RS485 串口通信终端</h1>
+    
+    <div id="statusBar" class="status-bar status-disconnected">
+        <span>状态: 未连接</span>
+        <span id="portInfo">无设备</span>
+    </div>
+
+    <div class="settings">
+        <label>波特率设置:</label>
+        <select id="baudRate">
+            <option value="1200">1200</option>
+            <option value="2400" selected>2400 (默认)</option>
+            <option value="4800">4800</option>
+            <option value="9600">9600</option>
+            <option value="19200">19200</option>
+            <option value="38400">38400</option>
+            <option value="115200">115200</option>
+        </select>
+        <label style="margin-left: 15px;">数据位:</label>
+        <select id="dataBits">
+            <option value="8" selected>8</option>
+            <option value="7">7</option>
+        </select>
+        <label style="margin-left: 15px;">停止位:</label>
+        <select id="stopBits">
+            <option value="1" selected>1</option>
+            <option value="2">2</option>
+        </select>
+        <label style="margin-left: 15px;">校验:</label>
+        <select id="parity">
+            <option value="none" selected>无 (None)</option>
+            <option value="even">偶 (Even)</option>
+            <option value="odd">奇 (Odd)</option>
+        </select>
+    </div>
+
+    <div class="control-panel">
+        <button id="btnConnect" class="primary">🔌 选择并连接设备</button>
+        <button id="btnDisconnect" class="danger" disabled>❌ 断开连接</button>
+    </div>
+
+    <div class="log-window" id="logWindow"></div>
+
+    <div class="input-area">
+        <input type="text" id="cmdInput" placeholder="输入要发送的指令 (支持 ASCII 或 Hex)" disabled>
+        <button id="btnSend" class="primary" disabled>发送</button>
+        <button id="btnClear" onclick="clearLog()">清屏</button>
+    </div>
+    <div style="margin-top: 5px;">
+        <label><input type="checkbox" id="hexMode"> 以十六进制 (Hex) 发送/接收</label>
+        <label style="margin-left: 15px;"><input type="checkbox" id="autoScroll" checked> 自动滚动</label>
+    </div>
+</div>
+
+<script>
+    let port;
+    let reader;
+    let writer;
+    let keepReading = false;
+    const logWindow = document.getElementById('logWindow');
+    const statusBar = document.getElementById('statusBar');
+    const portInfoSpan = document.getElementById('portInfo');
+    const btnConnect = document.getElementById('btnConnect');
+    const btnDisconnect = document.getElementById('btnDisconnect');
+    const btnSend = document.getElementById('btnSend');
+    const cmdInput = document.getElementById('cmdInput');
+
+    // 检查浏览器支持
+    if (!("serial" in navigator)) {
+        alert("您的浏览器不支持 Web Serial API。请使用 Chrome, Edge 或 Opera。");
+        btnConnect.disabled = true;
+        log("错误：浏览器不支持 Web Serial API");
+    }
+
+    // 日志函数
+    function log(message, type = 'info') {
+        const timestamp = new Date().toLocaleTimeString();
+        let color = '#00ff00';
+        if (type === 'error') color = '#ff4444';
+        if (type === 'sent') color = '#00ffff';
+        
+        const div = document.createElement('div');
+        div.style.color = color;
+        div.textContent = `[${timestamp}] ${message}`;
+        logWindow.appendChild(div);
+        
+        if (document.getElementById('autoScroll').checked) {
+            logWindow.scrollTop = logWindow.scrollHeight;
+        }
+    }
+
+    function clearLog() {
+        logWindow.innerHTML = '';
+    }
+
+    // 连接设备
+    btnConnect.addEventListener('click', async () => {
+        try {
+            // 请求用户选择串口
+            port = await navigator.serial.requestPort();
+            
+            // 获取配置参数
+            const baudRate = parseInt(document.getElementById('baudRate').value);
+            const dataBits = parseInt(document.getElementById('dataBits').value);
+            const stopBits = parseInt(document.getElementById('stopBits').value);
+            const parity = document.getElementById('parity').value;
+
+            // 打开端口
+            await port.open({ 
+                baudRate: baudRate, 
+                dataBits: dataBits, 
+                stopBits: stopBits, 
+                parity: parity 
+            });
+
+            log(`成功连接到设备 (波特率: ${baudRate})`, 'info');
+            updateUIState(true);
+            
+            // 开始读取数据
+            keepReading = true;
+            readLoop();
+
+        } catch (error) {
+            log(`连接失败: ${error.message}`, 'error');
+            console.error(error);
+        }
+    });
+
+    // 断开连接
+    btnDisconnect.addEventListener('click', async () => {
+        keepReading = false;
+        
+        if (reader) {
+            await reader.cancel();
+            try { await reader.closed; } catch (e) {}
+        }
+        if (writer) {
+            await writer.close();
+        }
+        if (port) {
+            await port.close();
+            port = null;
+        }
+
+        log('已断开连接');
+        updateUIState(false);
+    });
+
+    // 发送数据
+    btnSend.addEventListener('click', sendData);
+    cmdInput.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') sendData();
+    });
+
+    async function sendData() {
+        if (!port || !port.writable) {
+            log('错误：端口未打开或不可写', 'error');
+            return;
+        }
+
+        const text = cmdInput.value;
+        if (!text) return;
+
+        const isHex = document.getElementById('hexMode').checked;
+        let dataToSend;
+
+        try {
+            if (isHex) {
+                // 处理 Hex 字符串 (例如 "AA 01 0F")
+                const cleanHex = text.replace(/\s+/g, '');
+                if (cleanHex.length % 2 !== 0) {
+                    log('错误：十六进制字符串长度必须是偶数', 'error');
+                    return;
+                }
+                const buffer = new Uint8Array(cleanHex.length / 2);
+                for (let i = 0; i < cleanHex.length; i += 2) {
+                    buffer[i / 2] = parseInt(cleanHex.substr(i, 2), 16);
+                }
+                dataToSend = buffer;
+                log(`发送 (Hex): ${cleanHex}`, 'sent');
+            } else {
+                // 处理 ASCII 文本
+                const encoder = new TextEncoder();
+                dataToSend = encoder.encode(text);
+                log(`发送 (ASCII): "${text}"`, 'sent');
+            }
+
+            const writer = port.writable.getWriter();
+            await writer.write(dataToSend);
+            writer.releaseLock();
+            
+            cmdInput.value = ''; // 清空输入框
+        } catch (error) {
+            log(`发送失败: ${error.message}`, 'error');
+        }
+    }
+
+    // 读取数据循环
+    async function readLoop() {
+        while (port.readable && keepReading) {
+            try {
+                reader = port.readable.getReader();
+                const decoder = new TextDecoder();
+                
+                while (true) {
+                    const { value, done } = await reader.read();
+                    if (done) {
+                        reader.releaseLock();
+                        break; 
+                    }
+                    if (value) {
+                        const isHex = document.getElementById('hexMode').checked;
+                        if (isHex) {
+                            // 显示为 Hex
+                            const hexStr = Array.from(value)
+                                .map(b => b.toString(16).padStart(2, '0').toUpperCase())
+                                .join(' ');
+                            log(`接收 (Hex): ${hexStr}`);
+                        } else {
+                            // 显示为文本
+                            const text = decoder.decode(value, { stream: true });
+                            if (text) log(`接收: ${text}`);
+                        }
+                    }
+                }
+            } catch (error) {
+                log(`读取错误: ${error.message}`, 'error');
+                break;
+            } finally {
+                if (reader) {
+                    reader.releaseLock();
+                    reader = null;
+                }
+            }
+        }
+    }
+
+    // 更新 UI 状态
+    function updateUIState(connected) {
+        if (connected) {
+            statusBar.className = 'status-bar status-connected';
+            statusBar.querySelector('span:first-child').textContent = '状态: 已连接';
+            portInfoSpan.textContent = `波特率: ${document.getElementById('baudRate').value}`;
+            btnConnect.disabled = true;
+            btnDisconnect.disabled = false;
+            btnSend.disabled = false;
+            cmdInput.disabled = false;
+            document.querySelectorAll('.settings select').forEach(el => el.disabled = true);
+        } else {
+            statusBar.className = 'status-bar status-disconnected';
+            statusBar.querySelector('span:first-child').textContent = '状态: 未连接';
+            portInfoSpan.textContent = '无设备';
+            btnConnect.disabled = false;
+            btnDisconnect.disabled = true;
+            btnSend.disabled = true;
+            cmdInput.disabled = true;
+            document.querySelectorAll('.settings select').forEach(el => el.disabled = false);
+        }
+    }
+</script>
+
+</body>
+</html>
